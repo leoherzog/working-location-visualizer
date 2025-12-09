@@ -50,7 +50,7 @@
         Contact Group:
         <select id="group"></select>
       </label>
-      <a href="https://contacts.google.com/"><button>Manage</button></a>
+      <a href="https://contacts.google.com/" target="_blank"><button>Manage</button></a>
       <span id="loading">Loading...</span>
       <span id="warning"></span>
     </hgroup>
@@ -71,6 +71,7 @@
     // Cache configuration
     const CACHE_PREFIX = 'wlv_member_';
     const CACHE_TTL = 15 * 60 * 1000; // 15 minutes
+    const CONCURRENCY_LIMIT = 5;
 
     // Generic cache helpers
     function getCache(key, defaultValue = null, label = key) {
@@ -290,36 +291,88 @@
         }
 
         const allEvents = [];
-        let completed = 0;
+        let completedCount = 0;
+        let activeRequests = 0;
+        let queueIndex = 0;
 
-        members.forEach(function(member) {
-          fetchMemberEvents(member, fetchInfo.startStr, fetchInfo.endStr, function(events) {
-            allEvents.push(...events);
-            completed++;
-            if (completed === members.length) {
-              showLoading(false);
-              successCallback(allEvents);
-            }
-          });
-        });
+        function processNext() {
+          if (completedCount === members.length) {
+            showLoading(false);
+            successCallback(allEvents);
+            return;
+          }
+
+          while (activeRequests < CONCURRENCY_LIMIT && queueIndex < members.length) {
+            const member = members[queueIndex++];
+            activeRequests++;
+
+            fetchMemberEvents(member, fetchInfo.startStr, fetchInfo.endStr, function(events) {
+              allEvents.push(...events);
+              completedCount++;
+              activeRequests--;
+              processNext();
+            });
+          }
+        }
+
+        processNext();
       }
     }
 
-    // Load groups first, then create calendar
-    showLoading(true);
-    google.script.run
-      .withSuccessHandler(function(groups) {
-        showLoading(false);
-        groups.forEach(g => groupSelect.add(new Option(`${g.name} (${g.memberCount || 0})`, g.resourceName)));
-        if (!groups.length) return;
+    // Check authorization status and load groups
+    function initializeApp() {
+      showLoading(true);
 
-        // Restore last selected group
-        const savedGroup = localStorage.getItem('wlv_selected_group');
-        if (savedGroup && [...groupSelect.options].some(o => o.value === savedGroup)) {
-          groupSelect.value = savedGroup;
-        }
+      // First check authorization status
+      google.script.run
+        .withSuccessHandler(function(authStatus) {
+          if (!authStatus.isAuthorized && authStatus.missingScopes.length > 0) {
+            showLoading(false);
+            showWarning('Missing permissions: ' + authStatus.missingScopes.map(s => s.split('/').pop()).join(', '));
+            console.warn('Authorization required. Missing scopes:', authStatus.missingScopes);
+            if (authStatus.authorizationUrl) {
+              console.log('Authorization URL:', authStatus.authorizationUrl);
+            }
+          }
+          // Continue loading even with partial authorization - some features may work
+          loadContactGroups();
+        })
+        .withFailureHandler(function(err) {
+          // Authorization check failed, continue anyway (may be older runtime)
+          console.warn('Authorization check unavailable:', err.message);
+          loadContactGroups();
+        })
+        .checkAuthorization();
+    }
 
-        ec = EventCalendar.create(document.getElementById('ec'), {
+    function loadContactGroups() {
+      google.script.run
+        .withSuccessHandler(function(groups) {
+          showLoading(false);
+          groups.forEach(g => groupSelect.add(new Option(`${g.name} (${g.memberCount || 0})`, g.resourceName)));
+          if (!groups.length) return;
+
+          // Restore last selected group
+          const savedGroup = localStorage.getItem('wlv_selected_group');
+          if (savedGroup && [...groupSelect.options].some(o => o.value === savedGroup)) {
+            groupSelect.value = savedGroup;
+          }
+
+          createCalendar();
+        })
+        .withFailureHandler(function(err) {
+          showLoading(false);
+          console.error('Failed to load groups:', err);
+          // Check if this is an authorization error
+          if (err.message && err.message.includes('authorization')) {
+            showWarning('Authorization required. Please grant access to your contacts.');
+          }
+        })
+        .getContactGroups();
+    }
+
+    function createCalendar() {
+      ec = EventCalendar.create(document.getElementById('ec'), {
           view: 'resourceTimeGridWeek',
           headerToolbar: {
             start: 'prev,next today',
@@ -356,12 +409,10 @@
             }
           }
         });
-      })
-      .withFailureHandler(function(err) {
-        showLoading(false);
-        console.error('Failed to load groups:', err);
-      })
-      .getContactGroups();
+    }
+
+    // Initialize app
+    initializeApp();
 
     groupSelect.onchange = function() {
       localStorage.setItem('wlv_selected_group', groupSelect.value);

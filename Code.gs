@@ -7,11 +7,46 @@ const CONFIG = {
   MIN_OOO_DURATION_MS: 2 * 60 * 60 * 1000  // 2 hours - filter out shorter OOO events
 };
 
+// Required OAuth scopes for this application
+const REQUIRED_SCOPES = [
+  'https://www.googleapis.com/auth/contacts.readonly',
+  'https://www.googleapis.com/auth/calendar.readonly'
+];
+
 function doGet() {
   return HtmlService.createHtmlOutputFromFile('index')
     .setTitle('Working Location Visualizer')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+/**
+ * Checks if user has granted all required OAuth scopes.
+ * For granular OAuth consent support (rolled out in 2025).
+ * @returns {Object} Authorization status with details
+ */
+function checkAuthorization() {
+  const authInfo = ScriptApp.getAuthorizationInfo(ScriptApp.AuthMode.FULL, REQUIRED_SCOPES);
+  const status = authInfo.getAuthorizationStatus();
+  const authorizedScopes = authInfo.getAuthorizedScopes();
+
+  return {
+    isAuthorized: status === ScriptApp.AuthorizationStatus.NOT_REQUIRED,
+    status: status.toString(),
+    authorizedScopes: authorizedScopes,
+    requiredScopes: REQUIRED_SCOPES,
+    missingScopes: REQUIRED_SCOPES.filter(s => !authorizedScopes.includes(s)),
+    authorizationUrl: authInfo.getAuthorizationUrl()
+  };
+}
+
+/**
+ * Ensures all required scopes are authorized before proceeding.
+ * Call this at the start of functions that need specific scopes.
+ * Halts execution and prompts for authorization if scopes are missing.
+ */
+function requireAuthorization() {
+  ScriptApp.requireScopes(ScriptApp.AuthMode.FULL, REQUIRED_SCOPES);
 }
 
 function getContactGroups() {
