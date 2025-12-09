@@ -1,8 +1,6 @@
 // Constants
 const CONFIG = {
   CACHE_TTL_GROUPS: 600,        // 10 minutes
-  CACHE_TTL_EVENTS: 900,        // 15 minutes
-  CACHE_MAX_SIZE: 100000,       // 100KB limit for ScriptCache
   MAX_CONTACT_GROUPS: 100,      // People API page size
   MAX_GROUP_MEMBERS_FETCH: 1000, // Max members to retrieve from group
   MAX_MEMBERS_TO_PROCESS: 200,  // People.getBatchGet limit
@@ -29,16 +27,16 @@ function getContactGroups() {
   return groups;
 }
 
-function getEvents(groupId, startDate, endDate) {
+function getGroupMembers(groupId) {
   const cache = CacheService.getScriptCache();
   const userEmail = Session.getActiveUser().getEmail();
-  const cacheKey = 'events_' + userEmail + '_' + groupId + '_' + startDate.substring(0, 10) + '_' + endDate.substring(0, 10);
+  const cacheKey = 'members_' + userEmail + '_' + groupId;
 
   let cached = cache.get(cacheKey);
   if (cached) return JSON.parse(cached);
 
   const group = People.ContactGroups.get(groupId, { maxMembers: CONFIG.MAX_GROUP_MEMBERS_FETCH });
-  if (!group.memberResourceNames) return { events: [], truncated: false, total: 0 };
+  if (!group.memberResourceNames) return { members: [], truncated: false, total: 0 };
 
   const totalMembers = group.memberResourceNames.length;
   const truncated = totalMembers > CONFIG.MAX_MEMBERS_TO_PROCESS;
@@ -55,27 +53,26 @@ function getEvents(groupId, startDate, endDate) {
       email: r.person.emailAddresses[0].value
     }));
 
+  const result = {
+    members: members,
+    truncated: truncated,
+    total: totalMembers
+  };
+
+  cache.put(cacheKey, JSON.stringify(result), CONFIG.CACHE_TTL_GROUPS);
+  return result;
+}
+
+function getEventsForMember(email, name, startDate, endDate) {
+  const member = { email: email, name: name };
   const start = new Date(startDate);
   const end = new Date(endDate);
 
   const events = [];
-  members.forEach(member => {
-    events.push(...fetchEventsForType(member, 'workingLocation', start, end));
-    events.push(...fetchEventsForType(member, 'outOfOffice', start, end));
-  });
+  events.push(...fetchEventsForType(member, 'workingLocation', start, end));
+  events.push(...fetchEventsForType(member, 'outOfOffice', start, end));
 
-  const result = {
-    events: events,
-    truncated: truncated,
-    total: totalMembers,
-    processed: Math.min(totalMembers, CONFIG.MAX_MEMBERS_TO_PROCESS)
-  };
-
-  const jsonData = JSON.stringify(result);
-  if (jsonData.length < CONFIG.CACHE_MAX_SIZE) {
-    cache.put(cacheKey, jsonData, CONFIG.CACHE_TTL_EVENTS);
-  }
-  return result;
+  return events;
 }
 
 function fetchEventsForType(member, eventType, start, end) {

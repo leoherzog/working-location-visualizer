@@ -69,7 +69,8 @@
       { id: 'vacation', title: '🏖️ Out of Office', eventBackgroundColor: '#9E9E9E' }
     ];
 
-    function showLoading(show) {
+    function showLoading(show, text) {
+      loadingEl.textContent = text || 'Loading...';
       loadingEl.classList.toggle('active', show);
     }
 
@@ -116,11 +117,6 @@
               slotMaxTime: '18:00:00'
             }
           },
-          eventContent: function(info) {
-            if (info.event.allDay) {
-              return { html: '<span>' + info.event.title + '</span>' };
-            }
-          },
           datesSet: loadEvents
         });
       })
@@ -138,29 +134,76 @@
       const groupId = groupSelect.value;
       if (!groupId || !ec) return;
 
-      showLoading(true);
-      showWarning('');
-
       const view = ec.getView();
       const requestId = ++currentRequestId;
       const startDate = view.activeStart.toISOString();
       const endDate = view.activeEnd.toISOString();
 
+      // Clear existing events and show loading
+      ec.setOption('events', []);
+      showWarning('');
+      showLoading(true, 'Loading members...');
+
+      // First get the member list
       google.script.run
         .withSuccessHandler(function(result) {
-          if (requestId !== currentRequestId) return; // Ignore stale response
-          showLoading(false);
-          ec.setOption('events', result.events);
-          if (result.truncated) {
-            showWarning('Showing ' + result.processed + ' of ' + result.total + ' members (limit reached)');
+          if (requestId !== currentRequestId) return;
+
+          const members = result.members;
+          const total = members.length;
+
+          if (total === 0) {
+            showLoading(false);
+            return;
           }
+
+          if (result.truncated) {
+            showWarning('Showing ' + total + ' of ' + result.total + ' members (limit reached)');
+          }
+
+          let loaded = 0;
+          showLoading(true, 'Loading 0/' + total + '...');
+
+          // Load each member's events separately
+          members.forEach(function(member) {
+            google.script.run
+              .withSuccessHandler(function(events) {
+                if (requestId !== currentRequestId) return;
+
+                // Add events to calendar
+                events.forEach(function(event) {
+                  ec.addEvent(event);
+                });
+
+                // Update progress
+                loaded++;
+                if (loaded < total) {
+                  showLoading(true, 'Loading ' + loaded + '/' + total + '...');
+                } else {
+                  showLoading(false);
+                }
+              })
+              .withFailureHandler(function(err) {
+                if (requestId !== currentRequestId) return;
+                console.warn('Failed to load events for ' + member.email + ':', err);
+
+                // Still update progress on failure
+                loaded++;
+                if (loaded < total) {
+                  showLoading(true, 'Loading ' + loaded + '/' + total + '...');
+                } else {
+                  showLoading(false);
+                }
+              })
+              .getEventsForMember(member.email, member.name, startDate, endDate);
+          });
         })
         .withFailureHandler(function(err) {
           if (requestId !== currentRequestId) return;
           showLoading(false);
-          console.error('Failed to load events:', err);
+          console.error('Failed to load members:', err);
         })
-        .getEvents(groupId, startDate, endDate);
+        .getGroupMembers(groupId);
     }
   </script>
 </body>
