@@ -18,10 +18,14 @@ function getContactGroups() {
   let data = cache.get(key);
   if (data) return JSON.parse(data);
 
-  const response = People.ContactGroups.list({ pageSize: CONFIG.MAX_CONTACT_GROUPS });
+  const response = People.ContactGroups.list({
+    pageSize: CONFIG.MAX_CONTACT_GROUPS,
+    groupFields: 'name,memberCount,groupType'
+  });
   const groups = (response.contactGroups || [])
     .filter(g => g.groupType === 'USER_CONTACT_GROUP')
-    .map(g => ({ resourceName: g.resourceName, name: g.name, memberCount: g.memberCount }));
+    .map(g => ({ resourceName: g.resourceName, name: g.name, memberCount: g.memberCount }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 
   cache.put(key, JSON.stringify(groups), CONFIG.CACHE_TTL_GROUPS);
   return groups;
@@ -35,7 +39,9 @@ function getGroupMembers(groupId) {
   let cached = cache.get(cacheKey);
   if (cached) return JSON.parse(cached);
 
-  const group = People.ContactGroups.get(groupId, { maxMembers: CONFIG.MAX_GROUP_MEMBERS_FETCH });
+  const group = People.ContactGroups.get(groupId, {
+    maxMembers: CONFIG.MAX_GROUP_MEMBERS_FETCH
+  });
   if (!group.memberResourceNames) return { members: [], truncated: false, total: 0 };
 
   const totalMembers = group.memberResourceNames.length;
@@ -53,11 +59,7 @@ function getGroupMembers(groupId) {
       email: r.person.emailAddresses[0].value
     }));
 
-  const result = {
-    members: members,
-    truncated: truncated,
-    total: totalMembers
-  };
+  const result = { members, truncated, total: totalMembers };
 
   cache.put(cacheKey, JSON.stringify(result), CONFIG.CACHE_TTL_GROUPS);
   return result;

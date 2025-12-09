@@ -62,6 +62,111 @@
     const groupSelect = document.getElementById('group');
     const loadingEl = document.getElementById('loading');
     const warningEl = document.getElementById('warning');
+
+    // Cache configuration
+    const CACHE_PREFIX = 'wlv_member_';
+    const CACHE_TTL = 15 * 60 * 1000; // 15 minutes
+
+    // Cache read/write
+    function getMemberCache(email) {
+      const key = CACHE_PREFIX + email;
+      const cached = localStorage.getItem(key);
+      if (!cached) return { ranges: [], events: [] };
+
+      try {
+        const data = JSON.parse(cached);
+        if (Date.now() - data.timestamp > CACHE_TTL) {
+          localStorage.removeItem(key);
+          return { ranges: [], events: [] };
+        }
+        return data;
+      } catch (e) {
+        console.warn('Corrupted cache for ' + email + ', clearing');
+        localStorage.removeItem(key);
+        return { ranges: [], events: [] };
+      }
+    }
+
+    function saveMemberCache(email, ranges, events) {
+      const key = CACHE_PREFIX + email;
+      try {
+        localStorage.setItem(key, JSON.stringify({
+          timestamp: Date.now(),
+          ranges,
+          events
+        }));
+      } catch (e) {
+        console.warn('Failed to save cache for ' + email + ':', e.message);
+      }
+    }
+
+    // Find gaps between requested range and cached ranges
+    function findGaps(reqStart, reqEnd, cachedRanges) {
+      const start = new Date(reqStart);
+      const end = new Date(reqEnd);
+      const sorted = [...cachedRanges].sort((a, b) => new Date(a.start) - new Date(b.start));
+
+      const gaps = [];
+      let cursor = start;
+
+      for (const range of sorted) {
+        const rStart = new Date(range.start);
+        const rEnd = new Date(range.end);
+
+        if (rStart > cursor && cursor < end) {
+          gaps.push({
+            start: cursor.toISOString(),
+            end: (rStart < end ? rStart : end).toISOString()
+          });
+        }
+        if (rEnd > cursor) cursor = rEnd;
+        if (cursor >= end) break;
+      }
+
+      if (cursor < end) {
+        gaps.push({ start: cursor.toISOString(), end: end.toISOString() });
+      }
+      return gaps;
+    }
+
+    // Merge overlapping/adjacent ranges
+    function mergeRanges(ranges) {
+      if (!ranges.length) return [];
+      const sorted = [...ranges].sort((a, b) => new Date(a.start) - new Date(b.start));
+      const merged = [{ ...sorted[0] }];
+
+      for (let i = 1; i < sorted.length; i++) {
+        const last = merged[merged.length - 1];
+        const curr = sorted[i];
+        if (new Date(curr.start) <= new Date(last.end)) {
+          const newEnd = new Date(curr.end) > new Date(last.end) ? curr.end : last.end;
+          last.end = newEnd;
+        } else {
+          merged.push({ ...curr });
+        }
+      }
+      return merged;
+    }
+
+    // Filter events that overlap with requested range
+    function filterEventsByRange(events, startStr, endStr) {
+      const start = new Date(startStr);
+      const end = new Date(endStr);
+      return events.filter(e => {
+        const eStart = new Date(e.start);
+        const eEnd = new Date(e.end);
+        return eStart < end && eEnd > start;
+      });
+    }
+
+    // Deduplicate events by ID
+    function mergeEvents(existing, newEvents) {
+      const map = new Map();
+      for (const e of existing) map.set(e.id, e);
+      for (const e of newEvents) map.set(e.id, e);
+      return Array.from(map.values());
+    }
+
     const resources = [
       { id: 'home', title: '🏠 Home', eventBackgroundColor: '#4CAF50' },
       { id: 'office', title: '🏢 Office', eventBackgroundColor: '#2196F3' },
@@ -69,8 +174,7 @@
       { id: 'vacation', title: '🏖️ Out of Office', eventBackgroundColor: '#9E9E9E' }
     ];
 
-    function showLoading(show, text) {
-      loadingEl.textContent = text || 'Loading...';
+    function showLoading(show) {
       loadingEl.classList.toggle('active', show);
     }
 
@@ -79,12 +183,100 @@
       warningEl.classList.toggle('active', !!message);
     }
 
-    // Load groups first, then create calendar (avoids race condition)
+    function fetchMemberEvents(member, startStr, endStr, callback) {
+      const cache = getMemberCache(member.email);
+      const gaps = findGaps(startStr, endStr, cache.ranges);
+
+      if (gaps.length === 0) {
+        callback(filterEventsByRange(cache.events, startStr, endStr));
+        return;
+      }
+
+      let gapsCompleted = 0;
+      let newEvents = [];
+      let successfulGaps = [];
+
+      gaps.forEach(function(gap) {
+        google.script.run
+          .withSuccessHandler(function(events) {
+            newEvents.push(...events);
+            successfulGaps.push(gap);
+            gapsCompleted++;
+
+            if (gapsCompleted === gaps.length) {
+              const freshCache = getMemberCache(member.email);
+              const mergedRanges = mergeRanges([...freshCache.ranges, ...successfulGaps]);
+              const mergedEvents = mergeEvents(freshCache.events, newEvents);
+              saveMemberCache(member.email, mergedRanges, mergedEvents);
+              callback(filterEventsByRange(mergedEvents, startStr, endStr));
+            }
+          })
+          .withFailureHandler(function(err) {
+            console.warn('Failed to load events for ' + member.email + ':', err);
+            gapsCompleted++;
+            if (gapsCompleted === gaps.length) {
+              if (newEvents.length > 0 || successfulGaps.length > 0) {
+                const freshCache = getMemberCache(member.email);
+                const mergedRanges = mergeRanges([...freshCache.ranges, ...successfulGaps]);
+                const mergedEvents = mergeEvents(freshCache.events, newEvents);
+                saveMemberCache(member.email, mergedRanges, mergedEvents);
+                callback(filterEventsByRange(mergedEvents, startStr, endStr));
+              } else {
+                callback(filterEventsByRange(cache.events, startStr, endStr));
+              }
+            }
+          })
+          .getEventsForMember(member.email, member.name, gap.start, gap.end);
+      });
+    }
+
+    function fetchEvents(fetchInfo, successCallback, failureCallback) {
+      const groupId = groupSelect.value;
+      if (!groupId) return successCallback([]);
+
+      showLoading(true);
+      showWarning('');
+
+      google.script.run
+        .withSuccessHandler(function(result) {
+          const members = result.members;
+          if (members.length === 0) {
+            showLoading(false);
+            return successCallback([]);
+          }
+
+          if (result.truncated) {
+            showWarning('Showing ' + members.length + ' of ' + result.total + ' members (limit reached)');
+          }
+
+          const allEvents = [];
+          let completed = 0;
+
+          members.forEach(function(member) {
+            fetchMemberEvents(member, fetchInfo.startStr, fetchInfo.endStr, function(events) {
+              allEvents.push(...events);
+              completed++;
+              if (completed === members.length) {
+                showLoading(false);
+                successCallback(allEvents);
+              }
+            });
+          });
+        })
+        .withFailureHandler(function(err) {
+          showLoading(false);
+          console.error('Failed to load members:', err);
+          failureCallback(err);
+        })
+        .getGroupMembers(groupId);
+    }
+
+    // Load groups first, then create calendar
     showLoading(true);
     google.script.run
       .withSuccessHandler(function(groups) {
         showLoading(false);
-        groups.forEach(g => groupSelect.add(new Option(g.name + ' (' + (g.memberCount || 0) + ')', g.resourceName)));
+        groups.forEach(g => groupSelect.add(new Option(`${g.name} (${g.memberCount || 0})`, g.resourceName)));
         if (!groups.length) return;
 
         ec = EventCalendar.create(document.getElementById('ec'), {
@@ -92,7 +284,7 @@
           headerToolbar: {
             start: 'prev,next today',
             center: 'title',
-            end: 'dayGridMonth,timeGridWeek,timeGridDay,listWeek resourceTimelineWeek'
+            end: 'dayGridMonth,timeGridWeek,timeGridDay,listWeek resourceTimeGridWeek,resourceTimelineWeek'
           },
           buttonText: {
             today: 'Today',
@@ -100,10 +292,12 @@
             timeGridWeek: 'Week',
             timeGridDay: 'Day',
             listWeek: 'List',
+            resourceTimeGridWeek: 'Grouped by Location',
             resourceTimelineWeek: 'Timeline'
           },
           resources: resources,
-          events: [],
+          eventSources: [{ events: fetchEvents }],
+          hiddenDays: [0, 6],
           editable: false,
           eventStartEditable: false,
           eventDurationEditable: false,
@@ -116,8 +310,7 @@
               slotMinTime: '07:00:00',
               slotMaxTime: '18:00:00'
             }
-          },
-          datesSet: loadEvents
+          }
         });
       })
       .withFailureHandler(function(err) {
@@ -126,85 +319,7 @@
       })
       .getContactGroups();
 
-    groupSelect.onchange = function() { if (ec) loadEvents(); };
-
-    let currentRequestId = 0;
-
-    function loadEvents() {
-      const groupId = groupSelect.value;
-      if (!groupId || !ec) return;
-
-      const view = ec.getView();
-      const requestId = ++currentRequestId;
-      const startDate = view.activeStart.toISOString();
-      const endDate = view.activeEnd.toISOString();
-
-      // Clear existing events and show loading
-      ec.setOption('events', []);
-      showWarning('');
-      showLoading(true, 'Loading members...');
-
-      // First get the member list
-      google.script.run
-        .withSuccessHandler(function(result) {
-          if (requestId !== currentRequestId) return;
-
-          const members = result.members;
-          const total = members.length;
-
-          if (total === 0) {
-            showLoading(false);
-            return;
-          }
-
-          if (result.truncated) {
-            showWarning('Showing ' + total + ' of ' + result.total + ' members (limit reached)');
-          }
-
-          let loaded = 0;
-          showLoading(true, 'Loading 0/' + total + '...');
-
-          // Load each member's events separately
-          members.forEach(function(member) {
-            google.script.run
-              .withSuccessHandler(function(events) {
-                if (requestId !== currentRequestId) return;
-
-                // Add events to calendar
-                events.forEach(function(event) {
-                  ec.addEvent(event);
-                });
-
-                // Update progress
-                loaded++;
-                if (loaded < total) {
-                  showLoading(true, 'Loading ' + loaded + '/' + total + '...');
-                } else {
-                  showLoading(false);
-                }
-              })
-              .withFailureHandler(function(err) {
-                if (requestId !== currentRequestId) return;
-                console.warn('Failed to load events for ' + member.email + ':', err);
-
-                // Still update progress on failure
-                loaded++;
-                if (loaded < total) {
-                  showLoading(true, 'Loading ' + loaded + '/' + total + '...');
-                } else {
-                  showLoading(false);
-                }
-              })
-              .getEventsForMember(member.email, member.name, startDate, endDate);
-          });
-        })
-        .withFailureHandler(function(err) {
-          if (requestId !== currentRequestId) return;
-          showLoading(false);
-          console.error('Failed to load members:', err);
-        })
-        .getGroupMembers(groupId);
-    }
+    groupSelect.onchange = function() { if (ec) ec.refetchEvents(); };
   </script>
 </body>
 </html>
