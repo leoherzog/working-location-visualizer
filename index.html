@@ -76,12 +76,13 @@
       try {
         const data = JSON.parse(cached);
         if (Date.now() - data.timestamp > CACHE_TTL) {
+          console.log(`[Cache EXPIRED] ${email}: TTL exceeded, clearing`);
           localStorage.removeItem(key);
           return { ranges: [], events: [] };
         }
         return data;
       } catch (e) {
-        console.warn('Corrupted cache for ' + email + ', clearing');
+        console.warn(`[Cache CORRUPT] ${email}: clearing invalid data`);
         localStorage.removeItem(key);
         return { ranges: [], events: [] };
       }
@@ -95,8 +96,43 @@
           ranges,
           events
         }));
+        console.log(`[Cache SAVE] ${email}: ${events.length} events, ${ranges.length} range(s)`);
       } catch (e) {
-        console.warn('Failed to save cache for ' + email + ':', e.message);
+        console.warn(`[Cache SAVE FAILED] ${email}: ${e.message}`);
+      }
+    }
+
+    function getGroupMembersCache(groupId) {
+      const key = 'wlv_group_' + groupId;
+      const cached = localStorage.getItem(key);
+      if (!cached) return null;
+      try {
+        const data = JSON.parse(cached);
+        if (Date.now() - data.timestamp > CACHE_TTL) {
+          console.log(`[Cache EXPIRED] group ${groupId}: TTL exceeded, clearing`);
+          localStorage.removeItem(key);
+          return null;
+        }
+        return data;
+      } catch (e) {
+        console.warn(`[Cache CORRUPT] group ${groupId}: clearing invalid data`);
+        localStorage.removeItem(key);
+        return null;
+      }
+    }
+
+    function saveGroupMembersCache(groupId, members, truncated, total) {
+      const key = 'wlv_group_' + groupId;
+      try {
+        localStorage.setItem(key, JSON.stringify({
+          timestamp: Date.now(),
+          members,
+          truncated,
+          total
+        }));
+        console.log(`[Cache SAVE] group: ${members.length} members`);
+      } catch (e) {
+        console.warn(`[Cache SAVE FAILED] group: ${e.message}`);
       }
     }
 
@@ -188,8 +224,15 @@
       const gaps = findGaps(startStr, endStr, cache.ranges);
 
       if (gaps.length === 0) {
+        console.log(`[Cache HIT] ${member.email}: fully cached for ${startStr} to ${endStr}`);
         callback(filterEventsByRange(cache.events, startStr, endStr));
         return;
+      }
+
+      if (cache.ranges.length > 0) {
+        console.log(`[Cache PARTIAL] ${member.email}: ${gaps.length} gap(s) to fetch, have ${cache.ranges.length} cached range(s)`);
+      } else {
+        console.log(`[Cache MISS] ${member.email}: no cached data, fetching ${startStr} to ${endStr}`);
       }
 
       let gapsCompleted = 0;
@@ -237,31 +280,19 @@
       showLoading(true);
       showWarning('');
 
+      // Check client-side cache for group members first
+      const cachedGroup = getGroupMembersCache(groupId);
+      if (cachedGroup) {
+        console.log(`[Cache HIT] group: ${cachedGroup.members.length} members from cache`);
+        processMembers(cachedGroup);
+        return;
+      }
+
+      console.log(`[Cache MISS] group: fetching from server`);
       google.script.run
         .withSuccessHandler(function(result) {
-          const members = result.members;
-          if (members.length === 0) {
-            showLoading(false);
-            return successCallback([]);
-          }
-
-          if (result.truncated) {
-            showWarning('Showing ' + members.length + ' of ' + result.total + ' members (limit reached)');
-          }
-
-          const allEvents = [];
-          let completed = 0;
-
-          members.forEach(function(member) {
-            fetchMemberEvents(member, fetchInfo.startStr, fetchInfo.endStr, function(events) {
-              allEvents.push(...events);
-              completed++;
-              if (completed === members.length) {
-                showLoading(false);
-                successCallback(allEvents);
-              }
-            });
-          });
+          saveGroupMembersCache(groupId, result.members, result.truncated, result.total);
+          processMembers(result);
         })
         .withFailureHandler(function(err) {
           showLoading(false);
@@ -269,6 +300,32 @@
           failureCallback(err);
         })
         .getGroupMembers(groupId);
+
+      function processMembers(result) {
+        const members = result.members;
+        if (members.length === 0) {
+          showLoading(false);
+          return successCallback([]);
+        }
+
+        if (result.truncated) {
+          showWarning('Showing ' + members.length + ' of ' + result.total + ' members (limit reached)');
+        }
+
+        const allEvents = [];
+        let completed = 0;
+
+        members.forEach(function(member) {
+          fetchMemberEvents(member, fetchInfo.startStr, fetchInfo.endStr, function(events) {
+            allEvents.push(...events);
+            completed++;
+            if (completed === members.length) {
+              showLoading(false);
+              successCallback(allEvents);
+            }
+          });
+        });
+      }
     }
 
     // Load groups first, then create calendar
