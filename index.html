@@ -40,7 +40,7 @@
     if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
       document.body.classList.add('ec-dark');
     }
-    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => {
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function(e) {
       document.body.classList.toggle('ec-dark', e.matches);
     });
   </script>
@@ -74,54 +74,62 @@
     const CONCURRENCY_LIMIT = 5;
 
     // Generic cache helpers
-    function getCache(key, defaultValue = null, label = key) {
+    function getCache(key, defaultValue, label) {
+      if (defaultValue === undefined) defaultValue = null;
+      if (label === undefined) label = key;
       const raw = localStorage.getItem(key);
       if (!raw) return defaultValue;
       try {
         const data = JSON.parse(raw);
         if (Date.now() - data.timestamp > CACHE_TTL) {
-          console.log(`[Cache EXPIRED] ${label}: TTL exceeded, clearing`);
+          console.log('[Cache EXPIRED] ' + label + ': TTL exceeded, clearing');
           localStorage.removeItem(key);
           return defaultValue;
         }
         return data;
       } catch (e) {
-        console.warn(`[Cache CORRUPT] ${label}: clearing invalid data`);
+        console.warn('[Cache CORRUPT] ' + label + ': clearing invalid data');
         localStorage.removeItem(key);
         return defaultValue;
       }
     }
 
-    function setCache(key, data, label = key) {
+    function setCache(key, data, label) {
+      if (label === undefined) label = key;
       try {
-        localStorage.setItem(key, JSON.stringify({ ...data, timestamp: Date.now() }));
-        console.log(`[Cache SAVE] ${label}`);
+        const cacheData = Object.assign({}, data, { timestamp: Date.now() });
+        localStorage.setItem(key, JSON.stringify(cacheData));
+        console.log('[Cache SAVE] ' + label);
       } catch (e) {
-        console.warn(`[Cache SAVE FAILED] ${label}: ${e.message}`);
+        console.warn('[Cache SAVE FAILED] ' + label + ': ' + e.message);
       }
     }
 
     // Cache wrappers (preserve original API)
-    const getMemberCache = (email) =>
-      getCache(CACHE_PREFIX + email, { ranges: [], events: [] }, email);
+    function getMemberCache(email) {
+      return getCache(CACHE_PREFIX + email, { ranges: [], events: [] }, email);
+    }
 
-    const saveMemberCache = (email, ranges, events) =>
-      setCache(CACHE_PREFIX + email, { ranges, events }, `${email}: ${events.length} events, ${ranges.length} range(s)`);
+    function saveMemberCache(email, ranges, events) {
+      setCache(CACHE_PREFIX + email, { ranges: ranges, events: events }, email + ': ' + events.length + ' events, ' + ranges.length + ' range(s)');
+    }
 
-    const getGroupMembersCache = (groupId) =>
-      getCache('wlv_group_' + groupId, null, `group ${groupId}`);
+    function getGroupMembersCache(groupId) {
+      return getCache('wlv_group_' + groupId, null, 'group ' + groupId);
+    }
 
-    const saveGroupMembersCache = (groupId, members, truncated, total) =>
-      setCache('wlv_group_' + groupId, { members, truncated, total }, `group: ${members.length} members`);
+    function saveGroupMembersCache(groupId, members, truncated, total) {
+      setCache('wlv_group_' + groupId, { members: members, truncated: truncated, total: total }, 'group: ' + members.length + ' members');
+    }
 
     // Find gaps between requested range and cached ranges
     function findGaps(reqStart, reqEnd, cachedRanges) {
-      const start = new Date(reqStart);
-      const end = new Date(reqEnd);
-      const sorted = [...cachedRanges].sort((a, b) => new Date(a.start) - new Date(b.start));
+      var start = new Date(reqStart);
+      var end = new Date(reqEnd);
+      var sorted = cachedRanges.slice().sort(function(a, b) { return new Date(a.start) - new Date(b.start); });
 
-      const gaps = [];
-      let cursor = start;
+      var gaps = [];
+      var cursor = start;
 
       for (const range of sorted) {
         const rStart = new Date(range.start);
@@ -146,8 +154,8 @@
     // Merge overlapping/adjacent ranges
     function mergeRanges(ranges) {
       if (!ranges.length) return [];
-      const sorted = [...ranges].sort((a, b) => new Date(a.start) - new Date(b.start));
-      const merged = [{ ...sorted[0] }];
+      const sorted = ranges.slice().sort((a, b) => new Date(a.start) - new Date(b.start));
+      let merged = [Object.assign({}, sorted[0])];
 
       for (let i = 1; i < sorted.length; i++) {
         const last = merged[merged.length - 1];
@@ -156,7 +164,7 @@
           const newEnd = new Date(curr.end) > new Date(last.end) ? curr.end : last.end;
           last.end = newEnd;
         } else {
-          merged.push({ ...curr });
+          merged.push(Object.assign({}, curr));
         }
       }
       return merged;
@@ -176,16 +184,16 @@
     // Deduplicate events by ID
     function mergeEvents(existing, newEvents) {
       const map = new Map();
-      for (const e of existing) map.set(e.id, e);
-      for (const e of newEvents) map.set(e.id, e);
+      existing.forEach(e => map.set(e.id, e));
+      newEvents.forEach(e => map.set(e.id, e));
       return Array.from(map.values());
     }
 
     const resources = [
-      { id: 'office', title: '🏢 Office', eventBackgroundColor: '#2196F3' },
-      { id: 'home', title: '🏠 Home', eventBackgroundColor: '#4CAF50' },
-      { id: 'other', title: '📍 Other', eventBackgroundColor: '#FF9800' },
-      { id: 'vacation', title: '🏖️ Out of Office', eventBackgroundColor: '#9E9E9E' }
+      { "id": "office", "title": "🏢 Office", "eventBackgroundColor": "#2196F3" },
+      { "id": "home", "title": "🏠 Home", "eventBackgroundColor": "#4CAF50" },
+      { "id": "other", "title": "📍 Other", "eventBackgroundColor": "#FF9800" },
+      { "id": "vacation", "title": "🏖️ Out of Office", "eventBackgroundColor": "#9E9E9E" }
     ];
 
     function showLoading(show) {
@@ -202,15 +210,15 @@
       const gaps = findGaps(startStr, endStr, cache.ranges);
 
       if (gaps.length === 0) {
-        console.log(`[Cache HIT] ${member.email}: fully cached for ${startStr} to ${endStr}`);
+        console.log('[Cache HIT] ' + member.email + ': fully cached for ' + startStr + ' to ' + endStr);
         callback(filterEventsByRange(cache.events, startStr, endStr));
         return;
       }
 
       if (cache.ranges.length > 0) {
-        console.log(`[Cache PARTIAL] ${member.email}: ${gaps.length} gap(s) to fetch, have ${cache.ranges.length} cached range(s)`);
+        console.log('[Cache PARTIAL] ' + member.email + ': ' + gaps.length + ' gap(s) to fetch, have ' + cache.ranges.length + ' cached range(s)');
       } else {
-        console.log(`[Cache MISS] ${member.email}: no cached data, fetching ${startStr} to ${endStr}`);
+        console.log('[Cache MISS] ' + member.email + ': no cached data, fetching ' + startStr + ' to ' + endStr);
       }
 
       let gapsCompleted = 0;
@@ -226,7 +234,7 @@
 
             if (gapsCompleted === gaps.length) {
               const freshCache = getMemberCache(member.email);
-              const mergedRanges = mergeRanges([...freshCache.ranges, ...successfulGaps]);
+              const mergedRanges = mergeRanges(freshCache.ranges.concat(successfulGaps));
               const mergedEvents = mergeEvents(freshCache.events, newEvents);
               saveMemberCache(member.email, mergedRanges, mergedEvents);
               callback(filterEventsByRange(mergedEvents, startStr, endStr));
@@ -261,12 +269,12 @@
       // Check client-side cache for group members first
       const cachedGroup = getGroupMembersCache(groupId);
       if (cachedGroup) {
-        console.log(`[Cache HIT] group: ${cachedGroup.members.length} members from cache`);
+        console.log('[Cache HIT] group: ' + cachedGroup.members.length + ' members from cache');
         processMembers(cachedGroup);
         return;
       }
 
-      console.log(`[Cache MISS] group: fetching from server`);
+      console.log('[Cache MISS] group: fetching from server');
       google.script.run
         .withSuccessHandler(function(result) {
           saveGroupMembersCache(groupId, result.members, result.truncated, result.total);
@@ -328,7 +336,7 @@
         .withSuccessHandler(function(authStatus) {
           if (!authStatus.isAuthorized && authStatus.missingScopes.length > 0) {
             showLoading(false);
-            showWarning('Missing permissions: ' + authStatus.missingScopes.map(s => s.split('/').pop()).join(', '));
+            showWarning('Missing permissions: ' + authStatus.missingScopes.map(function(s) { return s.split('/').pop(); }).join(', '));
             console.warn('Authorization required. Missing scopes:', authStatus.missingScopes);
             if (authStatus.authorizationUrl) {
               console.log('Authorization URL:', authStatus.authorizationUrl);

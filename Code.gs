@@ -9,6 +9,7 @@ const CONFIG = {
 
 // Required OAuth scopes for this application
 const REQUIRED_SCOPES = [
+  'https://www.googleapis.com/auth/userinfo.email',
   'https://www.googleapis.com/auth/contacts.readonly',
   'https://www.googleapis.com/auth/calendar.readonly'
 ];
@@ -137,7 +138,7 @@ function fetchEventsForType(member, eventType, start, end) {
     return items.map(e => transformEvent(e, member, eventType));
   } catch (err) {
     // Log error for debugging while gracefully handling inaccessible calendars
-    console.warn(`Failed to fetch ${eventType} for ${member.email}: ${err.message}`);
+    console.warn('Failed to fetch ' + eventType + ' for ' + member.email + ': ' + err.message);
     return [];
   }
 }
